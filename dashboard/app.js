@@ -10,7 +10,7 @@
   var drawer = document.getElementById('drawer');
   var scrim = document.getElementById('scrim');
 
-  var state = { q: '', cat: 'all', chain: 'all', band: 'all', wl: false, tab: 'pre', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', cat: 'all', chain: 'all', band: 'all', wl: false, tab: 'pre', sort: 'implied', dir: -1, selected: null, mult: 1 };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -86,6 +86,13 @@
     window.history.replaceState(null, '', s ? '#' + s : window.location.pathname + window.location.search);
   }
 
+  /* ---------- what-if: sector-multiple sensitivity (illustrative, client-side only) ---------- */
+  function effImplied(r) {
+    if (state.mult === 1) return r.implied_value_usd;
+    return Math.max(1, Math.round(r.tvl_usd * r.sector_multiple * state.mult * r.momentum_multiplier * r.maturity_multiplier * r.breadth_multiplier));
+  }
+  function whatIf() { return state.mult !== 1; }
+
   /* ---------- filtering ---------- */
   function bandOf(v) {
     if (v >= 1e9) return 'b1';
@@ -115,7 +122,7 @@
       else if (key === 'age') { av = a.age_days === null ? 1e9 : a.age_days; bv = b.age_days === null ? 1e9 : b.age_days; }
       else if (key === 'sector') { av = a.sector_multiple; bv = b.sector_multiple; }
       else if (key === 'conf') { av = a.confidence; bv = b.confidence; }
-      else { av = a.implied_value_usd; bv = b.implied_value_usd; }
+      else { av = effImplied(a); bv = effImplied(b); }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
       return a.slug < b.slug ? -1 : 1;
@@ -223,6 +230,13 @@
       );
       wl.querySelector('input').addEventListener('change', function (e) { state.wl = e.target.checked; writeHash(); renderBoard(); });
       controls.appendChild(wl);
+      var rng = el('input', { type: 'range', min: '0.5', max: '1.5', step: '0.05', value: String(state.mult), 'aria-label': 'What-if: scale every sector multiple' });
+      var wval = el('span', { class: 'wval', text: 'sector ×' + state.mult.toFixed(2) });
+      rng.addEventListener('input', function () { state.mult = parseFloat(rng.value); wval.textContent = 'sector ×' + state.mult.toFixed(2); renderBoard(); });
+      controls.appendChild(el('div', { class: 'field wif-field' },
+        el('label', { text: 'What-if · sector', title: 'Illustrative only: scales every row\'s sector multiple client-side and re-ranks by the adjusted implied value. The model itself is unchanged.' }),
+        rng, wval
+      ));
     }
     controls.appendChild(el('span', { class: 'count', id: 'count' }));
   }
@@ -242,8 +256,9 @@
   function rowEl(r) {
     var growth = r.change_7d === null ? 'n/a' : fmtPct(r.change_7d);
     var gcls = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
-    var max = DATA.rows[0] ? DATA.rows[0].implied_value_usd : 1;
-    var pct = Math.max(2, Math.round((r.implied_value_usd / max) * 100));
+    var max = whatIf() ? effImplied(DATA.rows[0]) : (DATA.rows[0] ? DATA.rows[0].implied_value_usd : 1);
+    var iv = effImplied(r);
+    var pct = Math.max(2, Math.round((iv / max) * 100));
     return el('tr', {
       'data-slug': r.slug,
       class: state.selected === r.slug ? 'sel' : null,
@@ -261,7 +276,7 @@
       el('td', { class: 'num', text: fmtAge(r.age_days) }),
       el('td', { class: 'num', text: r.sector_multiple.toFixed(2) + '×' }),
       el('td', null, el('div', { class: 'implied-cell' },
-        el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + pct + '%' }), el('b', { text: fmtUsd(r.implied_value_usd) })),
+        el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { class: whatIf() ? 'wif' : null, style: 'width:' + pct + '%' }), el('b', { class: whatIf() ? 'wif' : null, text: fmtUsd(iv) })),
         el('div', { class: 'conf', title: 'data confidence ' + Math.round(r.confidence * 100) + '%' }, confDots(r.confidence), Math.round(r.confidence * 100) + '%')
       ))
     );
@@ -282,7 +297,7 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'board-head' },
         el('h2', { text: 'Pre-token board' }),
-        el('span', { class: 'hint', text: 'sorted by ' + state.sort + (state.dir < 0 ? ' ↓' : ' ↑') + ' · select a row for factors and farm plan' })
+        el('span', { class: 'hint', text: whatIf() ? 'what-if sector ×' + state.mult.toFixed(2) + ' — illustrative re-rank, not the model' : 'sorted by ' + state.sort + (state.dir < 0 ? ' ↓' : ' ↑') + ' · select a row for factors and farm plan' })
       ),
       el('div', { class: 'table-wrap' },
         el('table', null,
@@ -496,6 +511,23 @@
     if (e.key === 'Escape' && !drawer.hidden) closeDetail();
   });
 
+  /* ---------- held-out model check ---------- */
+  function renderCheck() {
+    var v = DATA.validation;
+    var sec = document.getElementById('check');
+    if (!sec) return;
+    sec.textContent = '';
+    if (!v) { sec.hidden = true; return; }
+    sec.hidden = false;
+    sec.appendChild(el('span', { class: 'm-label', text: 'Model check' }));
+    sec.appendChild(el('div', { class: 'formula', text: 'held-out calibration — every tokened protocol is priced again by the same pipeline with itself removed from the sector table, then its implied value is compared with the market cap the snapshot records' }));
+    sec.appendChild(el('span', { class: 'fchip' }, 'held-out peers ', el('b', { text: String(v.peers) })));
+    sec.appendChild(el('span', { class: 'fchip' }, 'median |error| ', el('b', { text: v.median_abs_error_pct + '%' })));
+    sec.appendChild(el('span', { class: 'fchip' }, 'within 2× ', el('b', { text: v.pct_within_2x + '%' })));
+    sec.appendChild(el('span', { class: 'fchip' }, 'median predicted/actual ', el('b', { text: v.median_ratio + '×' })));
+    sec.appendChild(el('span', { class: 'fchip', title: 'The check is honest: a wide error is shown, not hidden — the implied value is a model claim, priced off the snapshot\'s own figures.' }, 'the implied value follows from the snapshot\'s own figures'));
+  }
+
   /* ---------- model explainer ---------- */
   function renderModel() {
     var m = DATA.model;
@@ -513,7 +545,7 @@
   }
 
   /* ---------- boot ---------- */
-  function renderAll() { renderHead(); renderMethod(); renderControls(); renderBoard(); if (state.selected) openDetail(state.selected); else { drawer.classList.remove('on'); scrim.classList.remove('on'); drawer.hidden = true; scrim.hidden = true; } }
+  function renderAll() { renderHead(); renderMethod(); renderCheck(); renderControls(); renderBoard(); if (state.selected) openDetail(state.selected); else { drawer.classList.remove('on'); scrim.classList.remove('on'); drawer.hidden = true; scrim.hidden = true; } }
   readHash();
   renderAll();
   window.addEventListener('hashchange', function () { readHash(); renderAll(); });

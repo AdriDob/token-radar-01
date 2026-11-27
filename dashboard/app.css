@@ -118,6 +118,11 @@ a { color: var(--acc); }
 .check { display: flex; align-items: center; gap: 8px; min-height: 38px; color: var(--muted); font-size: 13px; cursor: pointer; padding: 0 4px; }
 .check input { accent-color: var(--acc); width: 15px; height: 15px; }
 .count { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 12px; align-self: center; }
+.wif-field { min-width: 0; }
+.wif-field input[type=range] { min-width: 150px; padding: 0; border: 0; background: none; accent-color: var(--warn); height: 38px; }
+.wval { font-family: var(--mono); font-size: 11px; color: var(--warn); align-self: center; white-space: nowrap; }
+.bar b.wif { color: var(--warn); }
+.bar i.wif { background: linear-gradient(90deg, rgba(242,181,68,.45), var(--warn)); }
 
 /* segmented tab control */
 .tabs { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--line2); border-radius: 11px; background: var(--bg2); }

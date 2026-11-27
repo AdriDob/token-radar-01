@@ -89,7 +89,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the board carries it. */
-export const MODEL_VERSION = 'radar-3-confidence';
+export const MODEL_VERSION = 'radar-4-validation';
 
 /** How many pre-token protocols below the watchlist floor the early radar may carry. */
 export const EARLY_ROWS = 400;
@@ -181,6 +181,15 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  validation: ModelValidation | null;
+}
+
+/** The held-out calibration result: how far the pipeline's implied values sit from real market caps. */
+export interface ModelValidation {
+  peers: number;
+  median_abs_error_pct: number;
+  pct_within_2x: number;
+  median_ratio: number;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -323,10 +332,15 @@ function familyKey(category: string | null): string {
 
 /** Build the sector table once per snapshot: medians over tokened protocols only. */
 export function sectorTable(snapshot: Snapshot): SectorTable {
+  return sectorTableOf(snapshot.protocols);
+}
+
+/** The sector table over an explicit protocol list: the validation check rebuilds it per held-out peer. */
+function sectorTableOf(protocols: SnapshotProtocol[]): SectorTable {
   const byCat = new Map<string, number[]>();
   const byFam = new Map<string, number[]>();
   const all: number[] = [];
-  for (const p of snapshot.protocols) {
+  for (const p of protocols) {
     const r = mcapTvl(p);
     if (r === null) continue;
     all.push(r);
@@ -891,6 +905,39 @@ export function radarRow(row: BoardRow): RadarRow {
   };
 }
 
+/**
+ * The model's own calibration check. Every tokened protocol in the snapshot is priced again by
+ * the same pipeline — same multiples, same clamps — with itself removed from the sector table,
+ * so a protocol never prices itself. The check reports how far the implied value sits from the
+ * market cap the snapshot already records, as medians over the held-out peers so one outlier
+ * cannot flatter or damn the board. Null when the snapshot has too few tokened peers to check.
+ */
+export function modelValidation(snapshot: Snapshot, model: ModelConstants = MODEL): ModelValidation | null {
+  const tokened = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  if (tokened.length < 4) return null;
+  const maxTvl = Math.max(...snapshot.protocols.map((p) => p.tvl_usd), 1);
+  const errors: number[] = [];
+  const ratios: number[] = [];
+  let within = 0;
+  for (const p of tokened) {
+    const table = sectorTableOf(tokened.filter((q) => q !== p));
+    const v = impliedValue(p, snapshot.as_of, model, table, maxTvl);
+    const actual = p.mcap_usd!;
+    if (!(v.implied > 0) || !Number.isFinite(v.implied)) continue;
+    errors.push(Math.abs(v.implied - actual) / actual);
+    const ratio = v.implied / actual;
+    ratios.push(ratio);
+    if (ratio >= 0.5 && ratio <= 2) within++;
+  }
+  if (errors.length === 0) return null;
+  return {
+    peers: errors.length,
+    median_abs_error_pct: round2(median(errors)! * 100),
+    pct_within_2x: round2((within / errors.length) * 100),
+    median_ratio: round2(median(ratios)!),
+  };
+}
+
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
@@ -908,6 +955,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map(radarRow),
     live,
+    validation: modelValidation(snapshot, model),
   };
   return { board, radar };
 }
